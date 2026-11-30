@@ -1,23 +1,21 @@
 [project]
 name = "inference-server"
 version = "0.1.0"
-description = "Add your description here"
+description = "From-scratch ML inference server with dynamic batching"
 readme = "README.md"
 authors = [
     { name = "NityamK", email = "nityamkathuria0@gmail.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.165.0",
+    "nvidia-ml-py>=13.615.71",
+    "pydantic-settings>=2.16.3",
+    "structlog>=26.1.0",
     "torch>=2.15.0",
     "transformers>=5.24.1",
+    "uvicorn>=0.55.0",
 ]
-
-[project.scripts]
-inference-server = "inference_server:main"
-
-[build-system]
-requires = ["uv_build>=0.13.10,<0.14.0"]
-build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
@@ -27,3 +25,30 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
 ]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = ["gpu: needs real model weights and (for CUDA tests) a GPU; skipped in CI"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["pynvml.*", "transformers.*"]
+ignore_missing_imports = true
