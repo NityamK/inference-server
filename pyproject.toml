@@ -1,0 +1,29 @@
+[project]
+name = "inference-server"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "NityamK", email = "nityamkathuria0@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "torch>=2.15.0",
+    "transformers>=5.24.1",
+]
+
+[project.scripts]
+inference-server = "inference_server:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
