@@ -25,8 +25,31 @@
   draining; executor shutdown has no timeout (both Phase 3).
 - SIGTERM during model load waits for the load to finish.
 - The executor queue is unbounded and has no deadlines (Phase 3).
-- A failed batch's tensors stay referenced by the traceback until the event loop handles it, so the next
-  batch can briefly overlap them. Clear frames on the worker in Phase 2.
 - Request bodies are buffered and parsed before the length check; enforce a body limit at the proxy.
 - A thread stuck in NVML still delays interpreter exit. Logs are written synchronously on the event loop.
-- `run_in_executor` does not copy contextvars, so Phase 2 must carry request IDs in queue items.
+
+## Phase 2: dynamic batching
+
+| Decision | Rejected | Why |
+|---|---|---|
+| Window measured from the oldest item's enqueue | From dequeue | Work that already waited behind a running batch should not wait again beside an idle GPU. Cost: some batches are smaller under moderate load; E2 should compare |
+| Collector awaits each batch before gathering the next | Pipelined dispatch | One worker runs one batch at a time, so the queue fills during compute anyway; an early batch could not accept late arrivals |
+| One processor and queue per version, executor shared | Queue shared across versions | A batch runs on one model, and Phase 4 must drain versions separately |
+| `submit` is `submit_many` of one | Separate paths | One code path; all items of a request enqueue together, so Phase 3 can admit or reject it whole |
+| A failed explicit batch fails as a whole and withdraws unstarted items | Partial results | The response has no per-item error, and nobody is waiting for the rest |
+| Stop marker in the FIFO queue | Cancelling the collector | Everything accepted is ahead of the marker, so draining needs no extra state |
+| Batch list filled in place | Returning a list | If the collector is cancelled mid-gather, its `finally` can still fail those Futures |
+| Result count checked before any Future resolves | `zip(strict=True)` alone | It would resolve a prefix before raising |
+| New `InferenceError` per Future, cause logged once | Sharing the exception | A shared instance collects every waiter's traceback, and 32 requests would log it 32 times |
+| Traceback frames cleared on the worker | Letting the event loop drop them | Another version's batch can start before the loop handles the failure, while the tensors are still held |
+| Queue wait ends when the worker starts | When the batch is dispatched | With several versions on one executor, waiting for it is queueing, not compute |
+
+Fixed from Phase 1: tensors held by tracebacks; request IDs lost across the executor (queue items carry them).
+
+### Known limitations
+- The queue is unbounded, items have no deadline and drain has no timeout (all Phase 3). Executor threads cannot
+  be interrupted, so a hung forward pass blocks shutdown.
+- Disconnected clients still use batch slots: nothing cancels their handler, so their Future is not done.
+- A large `/batch-predict` is FIFO with single requests and delays those behind it.
+- Batches mix lengths, so one long text pads the rest (length bucketing is a stretch goal).
+- If the collector crashes, requests get 503 but `/ready` stays 200.

@@ -1,46 +1,77 @@
-import asyncio
 import time
+from collections.abc import Sequence
 from typing import Annotated
 
-import structlog
 from fastapi import APIRouter, Depends, Request
 
-from app.api.schemas import PredictRequest, PredictResponse
+from app.api.schemas import (
+    BatchItem,
+    BatchPredictRequest,
+    BatchPredictResponse,
+    PredictRequest,
+    PredictResponse,
+)
+from app.batching.processor import InferenceError, ProcessorStoppedError
 from app.errors import AppError
+from app.models.types import Prediction
 from app.state import AppState, get_state
 
-log = structlog.stdlib.get_logger(__name__)
 router = APIRouter()
+State = Annotated[AppState, Depends(get_state)]
 
 
 @router.post("/predict")
-async def predict(
-    body: PredictRequest, request: Request, state: Annotated[AppState, Depends(get_state)]
-) -> PredictResponse:
+async def predict(body: PredictRequest, request: Request, state: State) -> PredictResponse:
     started = time.perf_counter()
-    settings = state.settings
-    if not state.ready:
-        raise AppError(503, "not_ready", "server is not ready", {"Retry-After": str(settings.retry_after_s)})
-    if len(body.text) > settings.max_text_chars:
-        raise AppError(422, "validation_error", f"text exceeds {settings.max_text_chars} characters")
-    model = state.resolve(body.version)
-    if model is None:
-        raise AppError(404, "unknown_version", f"unknown model version {body.version!r}")
-
-    loop = asyncio.get_running_loop()
-    try:
-        # Phase 2 replaces this direct call with BatchProcessor.submit().
-        # Cancelling this await drops a job that has not started; a running forward pass completes.
-        # uvicorn does not cancel handlers on client disconnect, so abandoned requests still run here.
-        [prediction] = await loop.run_in_executor(state.executor, model.predict_batch, [body.text])
-    except Exception as exc:  # CancelledError is a BaseException, so it passes through
-        log.exception("model_error", version=model.version)
-        raise AppError(500, "model_error", "model inference failed") from exc
-
+    [prediction], version = await _run(state, [body.text], body.version, request.state.request_id)
     return PredictResponse(
         label=prediction.label,
         score=prediction.score,
-        version=model.version,
-        latency_ms=round((time.perf_counter() - started) * 1000, 3),
+        version=version,
+        latency_ms=_elapsed_ms(started),
         request_id=request.state.request_id,
     )
+
+
+@router.post("/batch-predict")
+async def batch_predict(body: BatchPredictRequest, request: Request, state: State) -> BatchPredictResponse:
+    started = time.perf_counter()
+    limit = state.settings.max_explicit_batch
+    if len(body.texts) > limit:
+        raise AppError(422, "validation_error", f"more than {limit} texts")
+    predictions, version = await _run(state, body.texts, body.version, request.state.request_id)
+    return BatchPredictResponse(
+        results=[BatchItem(label=p.label, score=p.score) for p in predictions],
+        batch_size=len(predictions),
+        latency_ms=_elapsed_ms(started),
+        version=version,
+        request_id=request.state.request_id,
+    )
+
+
+async def _run(
+    state: AppState, texts: Sequence[str], version: str, request_id: str
+) -> tuple[list[Prediction], str]:
+    """Returns the predictions and the concrete version that produced them."""
+    settings = state.settings
+    retry_after = {"Retry-After": str(settings.retry_after_s)}
+    if not state.ready:
+        raise AppError(503, "not_ready", "server is not ready", retry_after)
+    if any(len(text) > settings.max_text_chars for text in texts):
+        raise AppError(422, "validation_error", f"text exceeds {settings.max_text_chars} characters")
+    served = state.resolve(version)
+    if served is None:
+        raise AppError(404, "unknown_version", f"unknown model version {version!r}")
+
+    # uvicorn does not cancel handlers on client disconnect, so abandoned requests still run.
+    try:
+        predictions = await served.processor.submit_many(texts, request_id)
+    except InferenceError as exc:  # logged with its cause by the processor, once per batch
+        raise AppError(500, "model_error", "model inference failed") from exc
+    except ProcessorStoppedError as exc:
+        raise AppError(503, "draining", "server is shutting down", retry_after) from exc
+    return predictions, served.predictor.version
+
+
+def _elapsed_ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000, 3)

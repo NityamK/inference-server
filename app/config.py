@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     hf_home: Path | None = None
 
     max_batch_size: int = Field(default=32, gt=0)
+    batch_window_ms: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+    max_explicit_batch: int = Field(default=64, gt=0)
     max_text_chars: int = Field(default=5000, gt=0)
     max_seq_len: int = Field(default=512, gt=0)
 

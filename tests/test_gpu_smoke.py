@@ -1,5 +1,7 @@
 """Real weights. torch is imported inside fixtures so collecting the fast tests stays torch-free."""
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import pytest
@@ -78,3 +80,20 @@ def test_probe_reports_the_gpu(model: "LoadedModel") -> None:
     assert info.name
     assert info.vram_total_bytes
     assert info.torch_allocated_bytes
+
+
+async def test_batched_requests_get_their_own_labels(model: "LoadedModel") -> None:
+    from app.batching.processor import BatchProcessor
+
+    with ThreadPoolExecutor(1) as executor:
+        processor = BatchProcessor(
+            version="v1",
+            predict_fn=model.predict_batch,
+            max_batch_size=8,
+            batch_window_ms=5,
+            executor=executor,
+        )
+        processor.start()
+        results = await asyncio.gather(*(processor.submit(TEXTS[i % 5], str(i)) for i in range(50)))
+        await processor.stop()
+    assert [r.label for r in results] == [LABELS[i % 5] for i in range(50)]

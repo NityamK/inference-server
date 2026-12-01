@@ -1,16 +1,22 @@
-from pydantic import BaseModel, Field, field_validator
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
+
+
+def _not_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
+    return value
+
+
+# Upper bounds (characters, number of texts) are configurable, so the routes check them.
+Text = Annotated[str, Field(min_length=1), AfterValidator(_not_blank)]
+Version = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 class PredictRequest(BaseModel):
-    text: str = Field(min_length=1)  # upper bound is configurable, so the route checks it
-    version: str = Field(default="latest", min_length=1, max_length=64)
-
-    @field_validator("text")
-    @classmethod
-    def _not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value
+    text: Text
+    version: Version = "latest"
 
 
 class PredictResponse(BaseModel):
@@ -18,6 +24,24 @@ class PredictResponse(BaseModel):
     score: float
     version: str
     latency_ms: float
+    request_id: str
+
+
+class BatchPredictRequest(BaseModel):
+    texts: list[Text] = Field(min_length=1)
+    version: Version = "latest"
+
+
+class BatchItem(BaseModel):
+    label: str
+    score: float
+
+
+class BatchPredictResponse(BaseModel):
+    results: list[BatchItem]
+    batch_size: int  # number of texts in this request, which may span several model batches
+    latency_ms: float
+    version: str
     request_id: str
 
 
@@ -56,4 +80,5 @@ class SystemResponse(BaseModel):
     latest: str
     executor_max_workers: int
     max_batch_size: int
+    batch_window_ms: float
     max_seq_len: int

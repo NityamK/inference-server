@@ -64,10 +64,11 @@ async def system(state: State) -> SystemResponse:
         ),
         models=[
             ModelSummary(version=m.version, model_id=m.model_id, device=m.device, dtype=m.dtype)
-            for m in state.models.values()
+            for m in (served.predictor for served in state.models.values())
         ],
         latest=settings.default_latest,
         executor_max_workers=INFERENCE_WORKERS,
         max_batch_size=settings.max_batch_size,
+        batch_window_ms=settings.batch_window_ms,
         max_seq_len=settings.max_seq_len,
     )

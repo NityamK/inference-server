@@ -24,6 +24,56 @@ async def test_version_resolution(client: AsyncClient, version: str) -> None:
     assert response.json()["version"] == "v1"
 
 
+async def test_concurrent_requests_share_batches(client: AsyncClient, fake: FakePredictor) -> None:
+    await asyncio.gather(*(client.post("/predict", json={"text": f"t{i}"}) for i in range(8)))
+    assert len(fake.batches) < 8
+
+
+async def test_batch_predict_returns_results_in_order(client: AsyncClient, fake: FakePredictor) -> None:
+    texts = [f"t{i}" for i in range(20)]  # at the limit, and larger than MAX_BATCH_SIZE
+    response = await client.post("/batch-predict", json={"texts": texts}, headers={"X-Request-ID": "abc"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body.pop("latency_ms") >= 0
+    assert body == {
+        "results": [{"label": text, "score": 1.0} for text in texts],
+        "batch_size": 20,
+        "version": "v1",
+        "request_id": "abc",
+    }
+    assert [len(batch) for batch in fake.batches] == [8, 8, 4]
+
+
+@pytest.mark.parametrize(
+    "texts", [None, [], "abc", ["ok", ""], ["ok", "  "], ["ok", 5], ["ok", "x" * 51], ["x"] * 21]
+)
+async def test_invalid_batch_is_422(client: AsyncClient, fake: FakePredictor, texts: object) -> None:
+    response = await client.post("/batch-predict", json={"texts": texts})
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    assert fake.batches == []
+
+
+async def test_batch_predict_errors(client: AsyncClient, app: FastAPI, fake: FakePredictor) -> None:
+    async def call(version: str = "latest") -> tuple[int, str]:
+        response = await client.post("/batch-predict", json={"texts": ["a", "b"], "version": version})
+        return response.status_code, response.json()["error"]["code"]
+
+    assert await call("v9") == (404, "unknown_version")
+    fake.error = RuntimeError("boom")
+    assert await call() == (500, "model_error")
+    app.state.inference.ready = False
+    assert await call() == (503, "not_ready")
+
+
+async def test_stopped_processor_is_503(client: AsyncClient, app: FastAPI) -> None:
+    await app.state.inference.models["v1"].processor.stop()
+    response = await client.post("/predict", json={"text": "hi"})
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "3"
+    assert response.json()["error"]["code"] == "draining"
+
+
 async def test_unknown_version_is_404(client: AsyncClient) -> None:
     response = await client.post("/predict", json={"text": "hi", "version": "v9"})
     assert response.status_code == 404
@@ -84,7 +134,7 @@ async def test_event_loop_stays_responsive_during_inference(client: AsyncClient,
 
 async def test_model_only_runs_on_the_inference_thread(client: AsyncClient, fake: FakePredictor) -> None:
     await asyncio.gather(*(client.post("/predict", json={"text": f"t{i}"}) for i in range(10)))
-    assert len(fake.threads) == 11  # warmup + 10
+    assert fake.warmed_up and fake.batches
     assert set(fake.threads) == {"inference_0"}
 
 

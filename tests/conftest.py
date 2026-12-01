@@ -21,6 +21,7 @@ def settings() -> Settings:
         device="cpu",
         dtype="fp32",
         max_batch_size=8,
+        max_explicit_batch=20,
         max_text_chars=50,
         gpu_probe_timeout_s=0.2,
         retry_after_s=3,

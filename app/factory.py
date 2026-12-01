@@ -8,11 +8,12 @@ import structlog
 from fastapi import FastAPI
 
 from app.api import predict, system
+from app.batching.processor import BatchProcessor
 from app.config import Settings
 from app.errors import install_error_handlers
 from app.middleware.logging import RequestContextMiddleware
 from app.models.types import GpuProbe, ModelLoader
-from app.state import INFERENCE_WORKERS, AppState
+from app.state import INFERENCE_WORKERS, AppState, ServedModel
 
 log = structlog.stdlib.get_logger(__name__)
 
@@ -34,6 +35,8 @@ def create_app(settings: Settings, load_model: ModelLoader, gpu_probe: GpuProbe)
         finally:
             state.ready = False
             diagnostics.shutdown(wait=False, cancel_futures=True)
+            # Before the executor: queued batches still need it.
+            await asyncio.gather(*(served.processor.stop() for served in state.models.values()))
             # shutdown(wait=True) blocks, so it must not run on the event loop.
             await asyncio.to_thread(executor.shutdown, wait=True)
             log.info("server_stopped")
@@ -54,7 +57,15 @@ async def _load_models(state: AppState, load_model: ModelLoader) -> None:
         model = await loop.run_in_executor(state.executor, load_model, version, state.settings)
         loaded = time.perf_counter()
         await loop.run_in_executor(state.executor, model.warmup)
-        state.models[version] = model  # visible only once warm
+        processor = BatchProcessor(
+            version=version,
+            predict_fn=model.predict_batch,
+            max_batch_size=state.settings.max_batch_size,
+            batch_window_ms=state.settings.batch_window_ms,
+            executor=state.executor,
+        )
+        processor.start()
+        state.models[version] = ServedModel(model, processor)  # visible only once warm
         log.info(
             "model_loaded",
             version=version,

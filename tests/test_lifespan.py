@@ -79,6 +79,22 @@ async def test_shutdown_is_not_blocked_by_hung_gpu_probes(settings: Settings) ->
         release.set()
 
 
+async def test_shutdown_answers_queued_requests(settings: Settings) -> None:
+    gate = threading.Event()
+    fake = FakePredictor(gate=gate)
+    app = create_app(settings, lambda version, _: fake, _probe)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with app.router.lifespan_context(app):
+            # Three batches of 8: one running, two queued when shutdown begins.
+            tasks = [asyncio.create_task(client.post("/predict", json={"text": f"t{i}"})) for i in range(24)]
+            assert await asyncio.to_thread(fake.started.wait, 5)
+            await asyncio.sleep(0.05)
+            assert not any(task.done() for task in tasks)
+            threading.Timer(0.1, gate.set).start()
+        responses = await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+    assert [r.json()["label"] for r in responses] == [f"t{i}" for i in range(24)]
+
+
 async def test_second_version_failing_to_load_aborts_startup(settings: Settings) -> None:
     def load(version: str, _: Settings) -> FakePredictor:
         if version == "v2":
