@@ -26,6 +26,7 @@ class FakePredictor:
         self.gate = gate
         self.started = threading.Event()
         self.warmed_up = False
+        self.closed = False
         self.threads: list[str] = []
         self.batches: list[list[str]] = []
 
@@ -33,9 +34,15 @@ class FakePredictor:
         self.threads.append(threading.current_thread().name)
         self.warmed_up = True
 
+    def close(self) -> None:
+        self.threads.append(threading.current_thread().name)
+        self.closed = True
+
     def predict_batch(self, texts: Sequence[str]) -> list[Prediction]:
         self.threads.append(threading.current_thread().name)
         self.batches.append(list(texts))
+        if self.closed:
+            raise RuntimeError("predict on a closed model")
         self.started.set()
         if self.gate is not None and not self.gate.wait(timeout=5):
             raise TimeoutError("test never released the gate")

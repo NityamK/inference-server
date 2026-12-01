@@ -18,6 +18,7 @@ from app.batching.processor import (
     QueueFullError,
 )
 from app.errors import AppError
+from app.models.registry import UnknownVersionError
 from app.models.types import Prediction
 from app.state import AppState, get_state
 
@@ -64,13 +65,14 @@ async def _run(
         raise AppError(503, "not_ready", "server is not ready", retry_after)
     if any(len(text) > settings.max_text_chars for text in texts):
         raise AppError(422, "validation_error", f"text exceeds {settings.max_text_chars} characters")
-    served = state.resolve(version)
-    if served is None:
-        raise AppError(404, "unknown_version", f"unknown model version {version!r}")
+    try:
+        handle = state.registry.resolve(version)
+    except UnknownVersionError as exc:
+        raise AppError(404, "unknown_version", str(exc)) from exc
 
     # uvicorn does not cancel handlers on client disconnect, so abandoned requests still run.
     try:
-        predictions = await served.processor.submit_many(texts, request_id)
+        predictions = await handle.predict(texts, request_id)
     except InferenceError as exc:  # logged with its cause by the processor, once per batch
         raise AppError(500, "model_error", "model inference failed") from exc
     except QueueFullError as exc:
@@ -79,7 +81,7 @@ async def _run(
         raise AppError(504, "deadline_exceeded", "request took too long", None) from exc
     except ProcessorStoppedError as exc:
         raise AppError(503, "draining", "server is shutting down", retry_after) from exc
-    return predictions, served.predictor.version
+    return predictions, handle.version
 
 
 def _elapsed_ms(started: float) -> float:

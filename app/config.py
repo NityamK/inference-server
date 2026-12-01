@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 DeviceSetting = Literal["auto", "cuda", "cpu"]
@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     max_text_chars: int = Field(default=5000, gt=0)
     max_seq_len: int = Field(default=512, gt=0)
 
+    admin_token: SecretStr | None = Field(default=None, min_length=1)  # unset disables /admin
     gpu_probe_timeout_s: float = Field(default=2.0, gt=0)
     retry_after_s: int = Field(default=1, ge=0)
     # How long /ready reports 503 before the server stops accepting connections on SIGTERM.

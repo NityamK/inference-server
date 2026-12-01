@@ -39,6 +39,7 @@ class Predictor(Protocol):
 
     def warmup(self) -> None: ...
     def predict_batch(self, texts: Sequence[str]) -> list[Prediction]: ...
+    def close(self) -> None: ...  # frees device memory; the model is unusable afterwards
 
 
 ModelLoader = Callable[[str, Settings], Predictor]

@@ -1,3 +1,4 @@
+import gc
 import math
 from collections.abc import Sequence
 from typing import Any
@@ -81,6 +82,14 @@ class LoadedModel:
             rows = torch.stack((scores, indices.to(scores.dtype)), dim=1).tolist()
         id2label = self._model.config.id2label
         return [Prediction(label=id2label[int(index)], score=score) for score, index in rows]
+
+    def close(self) -> None:
+        # Drop the references here rather than `del` the object: callers still hold it.
+        self._model = None
+        self._tokenizer = None
+        gc.collect()  # models contain reference cycles
+        if self._torch_device.type == "cuda":
+            torch.cuda.empty_cache()  # returns cached blocks to the driver, so other processes see them
 
 
 def load_model(version: str, settings: Settings) -> LoadedModel:

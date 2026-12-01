@@ -100,3 +100,18 @@ async def test_batched_requests_get_their_own_labels(model: "LoadedModel") -> No
         results = await asyncio.gather(*(processor.submit(TEXTS[i % 5], str(i)) for i in range(50)))
         await processor.stop()
     assert [r.label for r in results] == [LABELS[i % 5] for i in range(50)]
+
+
+def test_close_returns_the_memory() -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
+    from app.models.loader import load_model
+
+    settings = Settings(_env_file=".env.example", device="cuda", max_batch_size=8, max_seq_len=512)
+    before = torch.cuda.memory_allocated()
+    model = load_model("v1", settings)
+    model.warmup()
+    assert torch.cuda.memory_allocated() > before + 100_000_000
+    model.close()
+    assert torch.cuda.memory_allocated() <= before + 10_000_000

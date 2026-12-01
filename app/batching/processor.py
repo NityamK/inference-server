@@ -223,7 +223,7 @@ class BatchProcessor:
             if len(predictions) != len(texts):
                 raise RuntimeError(f"model returned {len(predictions)} results for {len(texts)} inputs")
         except Exception as exc:
-            _release_locals(exc)
+            release_locals(exc)
             raise
         return _Computed(predictions, started_at, time.monotonic() - started_at)
 
@@ -239,7 +239,7 @@ def _is_live(item: _Item) -> bool:
     return True
 
 
-def _release_locals(exc: BaseException) -> None:
+def release_locals(exc: BaseException) -> None:
     """Drop the locals held by a traceback: they include the failed batch's tensors, and after an
     out-of-memory error the next batch needs that memory. Line numbers survive for logging."""
     seen: set[int] = set()

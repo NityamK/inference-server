@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.schemas import GpuSummary, HealthResponse, ModelSummary, ReadyResponse, SystemResponse
 from app.errors import AppError
+from app.models.registry import LATEST
 from app.models.types import GpuInfo
 from app.state import INFERENCE_WORKERS, AppState, get_state
 
@@ -27,7 +28,10 @@ async def ready(state: State) -> ReadyResponse:
         raise AppError(503, "not_ready", "server is not ready", retry_after)
     if state.draining:
         raise AppError(503, "draining", "server is shutting down", retry_after)
-    return ReadyResponse(status="ready", models_loaded=list(state.models))
+    latest = state.registry.resolve(LATEST)
+    if not latest.processor.accepting:  # its collector crashed, so every request would fail
+        raise AppError(503, "not_ready", "server is not ready", retry_after)
+    return ReadyResponse(status="ready", models_loaded=state.registry.versions)
 
 
 async def _probe_gpu(state: AppState) -> GpuInfo:
@@ -65,9 +69,9 @@ async def system(state: State) -> SystemResponse:
         ),
         models=[
             ModelSummary(version=m.version, model_id=m.model_id, device=m.device, dtype=m.dtype)
-            for m in (served.predictor for served in state.models.values())
+            for m in (handle.predictor for handle in state.registry.handles)
         ],
-        latest=settings.default_latest,
+        latest=state.registry.latest,
         executor_max_workers=INFERENCE_WORKERS,
         max_batch_size=settings.max_batch_size,
         batch_window_ms=settings.batch_window_ms,

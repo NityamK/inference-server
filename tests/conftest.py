@@ -28,6 +28,7 @@ def settings() -> Settings:
         request_timeout_ms=10_000,
         drain_timeout_s=5,
         retry_after_s=3,
+        admin_token="s3cret",
     )
 
 

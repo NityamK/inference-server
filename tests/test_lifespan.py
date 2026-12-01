@@ -34,7 +34,9 @@ async def test_load_and_warmup_run_off_the_event_loop(settings: Settings) -> Non
 
     app = create_app(settings, load, _probe)
     async with app.router.lifespan_context(app):
-        assert load_threads == fake.threads == ["inference_0"]
+        # Loading must not occupy the inference thread; warmup is a forward pass, so it must use it.
+        assert load_threads == ["loading_0"]
+        assert fake.threads == ["inference_0"]
 
 
 @pytest.mark.parametrize("fail_at", ["load", "warmup"])
@@ -55,7 +57,7 @@ async def test_startup_failure_propagates_and_stops_the_executor(settings: Setti
 
     state = app.state.inference
     assert not state.ready
-    assert state.models == {}
+    assert state.registry.versions == []
     with pytest.raises(RuntimeError, match="after shutdown"):
         state.executor.submit(int)
 

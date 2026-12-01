@@ -80,3 +80,25 @@ Fixed from earlier phases: unbounded queue, no deadlines, unbounded drain, `/rea
   until it returns; Kubernetes' SIGKILL is the backstop.
 - Disconnected clients still use a batch slot until their deadline.
 - SIGTERM during model load still waits for the load.
+
+## Phase 4: versions and hot swap
+
+| Decision | Rejected | Why |
+|---|---|---|
+| Lookup and in-flight count in one synchronous step | Lock around every request | Single-threaded loop: with no `await` in between, an unload cannot start in the gap |
+| Lock only for load/unload; `set_latest`/`rollback` are lock-free | One lock for everything | A rollback must not wait behind a ten-second load |
+| Weights load on their own thread; warmup on the inference thread | Both on the inference thread | Loading there stalls every request for its duration. Warmup is a forward pass, so it stays serialized, at the cost of one stall of that length |
+| Unload: hide, wait for in-flight, stop processor, free memory on the inference thread | Free once in-flight is 0 | A timed-out request leaves `in_flight` while its batch is still running |
+| In-flight wait has no timeout of its own | Separate timeout | Every request already has a deadline |
+| `load` does not change `latest` | Load and switch together | Lets an operator check the version directly first |
+| Only configured model IDs can be loaded | Any hub ID in the request | Loading an arbitrary checkpoint is close to running arbitrary code |
+| No ADMIN_TOKEN means admin is disabled (403) | Open by default | Fails closed |
+| `/ready` fails if latest's collector died; `/health` does not | Both | Stops traffic; restarting automatically would hide the bug |
+
+Fixed from Phase 2: `/ready` staying 200 after a collector crash.
+
+### Known limitations
+- Both versions are in memory during a swap. If v2 does not fit, the load fails and v1 is unaffected, but a v1
+  batch that needs memory at that moment can also fail.
+- Cancelling an admin load does not stop the loading thread; its model is discarded when it finishes.
+- History and the latest pointer are per process: after a restart, or on another replica, `DEFAULT_LATEST` applies.

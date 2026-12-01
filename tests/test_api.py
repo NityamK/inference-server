@@ -67,7 +67,7 @@ async def test_batch_predict_errors(client: AsyncClient, app: FastAPI, fake: Fak
 
 
 async def test_stopped_processor_is_503(client: AsyncClient, app: FastAPI) -> None:
-    await app.state.inference.models["v1"].processor.stop()
+    await app.state.inference.registry.resolve("v1").processor.stop()
     response = await client.post("/predict", json={"text": "hi"})
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "3"
@@ -232,7 +232,7 @@ async def test_full_queue_is_503_with_retry_after(
     running = asyncio.create_task(client.post("/predict", json={"text": "running"}))
     try:
         assert await asyncio.to_thread(fake.started.wait, 5)
-        app.state.inference.models["v1"].processor._max_queue_size = 10
+        app.state.inference.registry.resolve("v1").processor._max_queue_size = 10
         response = await client.post("/batch-predict", json={"texts": ["x"] * 11})
         assert response.status_code == 503
         assert response.headers["Retry-After"] == "3"
@@ -243,7 +243,7 @@ async def test_full_queue_is_503_with_retry_after(
 
 
 async def test_deadline_is_504(client: AsyncClient, app: FastAPI, fake: FakePredictor) -> None:
-    app.state.inference.models["v1"].processor._timeout_s = 0.05
+    app.state.inference.registry.resolve("v1").processor._timeout_s = 0.05
     fake.gate = threading.Event()
     try:
         response = await asyncio.wait_for(client.post("/predict", json={"text": "slow"}), timeout=2)

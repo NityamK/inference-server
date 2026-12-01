@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, FailFast, Field
@@ -62,6 +63,23 @@ class ModelSummary(BaseModel):
     dtype: str
 
 
+class ModelDetail(ModelSummary):
+    loaded_at: datetime
+    load_time_s: float
+    request_count: int
+    error_count: int
+    in_flight: int
+
+
+class ModelsResponse(BaseModel):
+    latest: str | None
+    models: list[ModelDetail]
+
+
+class VersionRequest(BaseModel):
+    version: Version
+
+
 class GpuSummary(BaseModel):
     name: str | None
     torch_allocated_bytes: int | None
@@ -78,7 +96,7 @@ class SystemResponse(BaseModel):
     cuda_version: str | None
     gpu: GpuSummary
     models: list[ModelSummary]
-    latest: str
+    latest: str | None
     executor_max_workers: int
     max_batch_size: int
     batch_window_ms: float
