@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference-server
+  labels: {app: inference-server}
+spec:
+  # Initial size. The HPA owns it afterwards, and reapplying this file resets it until the HPA next acts.
+  replicas: 2
+  selector:
+    matchLabels: {app: inference-server}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0  # a new pod must be ready before an old one goes
+      maxSurge: 1
+  template:
+    metadata:
+      labels: {app: inference-server}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      # preStop (10) + uvicorn graceful shutdown (15) + DRAIN_TIMEOUT_S (10) + margin. SIGKILL after this.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      automountServiceAccountToken: false
+      containers:
+        - name: server
+          image: inference-server:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8000}
+          envFrom:
+            - configMapRef: {name: inference-server}
+          env:
+            - name: ADMIN_TOKEN  # optional; without the secret, /admin is disabled
+              valueFrom:
+                secretKeyRef: {name: inference-server-admin, key: token, optional: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            # The HPA's 70% is of the request.
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {cpu: "2", memory: 2Gi}
+          # Holds the other two probes off while the model loads: up to 60 x 2 s.
+          startupProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 60
+          # Failing takes the pod out of the Service but leaves it running.
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          # Failing restarts the pod, so it only checks that the event loop answers, and is slow to give up.
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # Pod deletion and endpoint removal happen in parallel. Keep serving while kube-proxy catches up.
+              exec: {command: ["sleep", "10"]}

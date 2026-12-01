@@ -258,12 +258,49 @@ def e4() -> str | None:
     )
 
 
+def e5() -> str | None:
+    run = load("E5-hpa")
+    if run is None:
+        return None
+    replicas = pd.read_csv(run.path / "replicas.csv")
+    requests = history(run)
+    requests = requests[requests["Name"] == "/predict"]
+    t = replicas["timestamp"] - requests["Timestamp"].min()
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.4))
+    axes[0].step(t, replicas["ready_replicas"], where="post", color=BLUE)
+    axes[0].set_title("Ready pods")
+    axes[1].plot(requests["t"], pd.to_numeric(requests["99%"], errors="coerce"), color=BLUE)
+    axes[1].set_title("p99 of successful requests (ms)")
+    for ax in axes:
+        ax.set_xlabel("seconds")
+        ax.set_ylim(bottom=0)
+    ready = replicas["ready_replicas"]
+    return "\n\n".join(
+        [
+            "Ramp of 10, 100 and 500 users against CPU pods. Latency is over the whole ramp.",
+            table(
+                ["", *BASIC, "failed", "first pods", "most pods"],
+                [
+                    [
+                        "HPA",
+                        *basic(run),
+                        f"{100 * run.failed / run.total:.1f}%",
+                        f"{ready.iloc[0]:.0f}",
+                        f"{ready.max():.0f}",
+                    ]
+                ],
+            ),
+            save(fig, "e5_hpa"),
+        ]
+    )
+
+
 SECTIONS: list[tuple[str, Callable[[], str | None]]] = [
     ("E1: batching off vs on", e1),
     ("E2: batch window", e2),
     ("E3: device and precision", e3),
     ("E4: 2x overload, load shedding on vs off", e4),
-    ("E5: Kubernetes autoscaling", lambda: None),
+    ("E5: Kubernetes autoscaling", e5),
 ]
 
 

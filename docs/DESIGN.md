@@ -144,3 +144,24 @@ Fixed from Phase 2: `/ready` staying 200 after a collector crash.
 ### Known limitations
 - The load generator shares the machine, and each configuration runs once.
 - E4 includes the ramp-up.
+
+## Phase 7: container and Kubernetes
+
+| Decision | Rejected | Why |
+|---|---|---|
+| Two image targets; CPU torch from its own index | One image | The CUDA build adds gigabytes a CPU pod never uses |
+| Weights baked into the image, offline at runtime | Download at start | A new pod must not depend on the hub, and scale-out is already slow. Cost: image size, a rebuild per model |
+| Weights fetched by calling `from_pretrained` | `hf download` patterns | Patterns missed files, which only showed up when starting offline |
+| `startupProbe` on `/ready` | Long `initialDelaySeconds` | Liveness stays off exactly as long as loading takes |
+| Liveness on `/health` only | `/ready` | Overload or a drain must not restart the pod and make the overload worse |
+| `preStop` sleep before SIGTERM | SIGTERM at once | Endpoint removal is asynchronous; without it new connections reach a closed listener |
+| Grace period > preStop + uvicorn timeout + drain timeout, checked by a test | By hand | Changing one of them silently breaks draining |
+| `maxUnavailable: 0` | Default 25% | Pods are slow to start, so capacity must not dip during a rollout |
+| Fast scale-up, slow scale-down | Symmetric | Scaling down too early costs a model load |
+| `OMP_NUM_THREADS` = CPU limit | Default | torch counts the node's CPUs and then gets throttled |
+
+### Known limitations
+- Not run yet: the images, Compose and the cluster. Manifests were checked against the Kubernetes schemas, and the
+  CPU dependency set and offline start were checked outside Docker.
+- CPU is a poor scaling signal here (see `k8s/hpa.yaml`); queue depth is the right one.
+- Admin actions reach one pod behind the Service, so a hot swap across replicas needs a rollout instead.
