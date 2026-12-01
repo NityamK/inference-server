@@ -70,7 +70,8 @@ def test_text_beyond_max_seq_len_is_truncated(model: "LoadedModel") -> None:
 
 
 def test_warmup_runs(model: "LoadedModel") -> None:
-    model.warmup()
+    for step in model.warmup_steps(8):
+        step()
 
 
 def test_probe_reports_the_gpu(model: "LoadedModel") -> None:
@@ -111,7 +112,8 @@ def test_close_returns_the_memory() -> None:
     settings = Settings(_env_file=".env.example", device="cuda", max_batch_size=8, max_seq_len=512)
     before = torch.cuda.memory_allocated()
     model = load_model("v1", settings)
-    model.warmup()
+    for step in model.warmup_steps(8):
+        step()
     assert torch.cuda.memory_allocated() > before + 100_000_000
     model.close()
     assert torch.cuda.memory_allocated() <= before + 10_000_000

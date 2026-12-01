@@ -5,6 +5,7 @@ from typing import cast
 from fastapi import Request
 
 from app.config import Settings
+from app.metrics.metrics import Metrics
 from app.models.registry import ModelRegistry
 from app.models.types import GpuProbe
 
@@ -20,6 +21,7 @@ class AppState:
     diagnostics: ThreadPoolExecutor
     gpu_probe: GpuProbe
     registry: ModelRegistry
+    metrics: Metrics
     ready: bool = False  # models are loaded and the server can answer predictions
     # Shutting down: /ready reports it so that load balancers leave, but predictions are still served.
     draining: bool = False

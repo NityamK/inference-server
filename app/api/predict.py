@@ -29,7 +29,7 @@ State = Annotated[AppState, Depends(get_state)]
 @router.post("/predict")
 async def predict(body: PredictRequest, request: Request, state: State) -> PredictResponse:
     started = time.perf_counter()
-    [prediction], version = await _run(state, [body.text], body.version, request.state.request_id)
+    [prediction], version = await _run(state, request, [body.text], body.version)
     return PredictResponse(
         label=prediction.label,
         score=prediction.score,
@@ -45,7 +45,7 @@ async def batch_predict(body: BatchPredictRequest, request: Request, state: Stat
     limit = state.settings.max_explicit_batch
     if len(body.texts) > limit:
         raise AppError(422, "validation_error", f"more than {limit} texts")
-    predictions, version = await _run(state, body.texts, body.version, request.state.request_id)
+    predictions, version = await _run(state, request, body.texts, body.version)
     return BatchPredictResponse(
         results=[BatchItem(label=p.label, score=p.score) for p in predictions],
         batch_size=len(predictions),
@@ -56,7 +56,7 @@ async def batch_predict(body: BatchPredictRequest, request: Request, state: Stat
 
 
 async def _run(
-    state: AppState, texts: Sequence[str], version: str, request_id: str
+    state: AppState, request: Request, texts: Sequence[str], version: str
 ) -> tuple[list[Prediction], str]:
     """Returns the predictions and the concrete version that produced them."""
     settings = state.settings
@@ -70,9 +70,10 @@ async def _run(
     except UnknownVersionError as exc:
         raise AppError(404, "unknown_version", str(exc)) from exc
 
+    request.state.version = handle.version  # the metrics label; only ever a loaded version
     # uvicorn does not cancel handlers on client disconnect, so abandoned requests still run.
     try:
-        predictions = await handle.predict(texts, request_id)
+        predictions = await handle.predict(texts, request.state.request_id)
     except InferenceError as exc:  # logged with its cause by the processor, once per batch
         raise AppError(500, "model_error", "model inference failed") from exc
     except QueueFullError as exc:

@@ -1,6 +1,7 @@
 import gc
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 import torch
@@ -31,7 +32,6 @@ class LoadedModel:
         tokenizer: Any,
         device: torch.device,
         dtype: DtypeSetting,
-        max_batch_size: int,
         max_seq_len: int,
     ) -> None:
         self.version = version
@@ -41,19 +41,18 @@ class LoadedModel:
         self._model = model
         self._tokenizer = tokenizer
         self._torch_device = device
-        self._max_batch_size = max_batch_size
         self._max_seq_len = max_seq_len
 
-    def warmup(self) -> None:
-        """Make startup, not the first users, pay for slow first calls.
+    def warmup_steps(self, batch_size: int) -> list[Callable[[], object]]:
+        """Forward passes that make loading, not the first users, pay for slow first calls.
 
         The largest batch surfaces any OOM. It is not enough alone: an unpadded single text and a padded,
-        mixed-length batch each have their own slow first call.
+        mixed-length batch each have their own slow first call. Separate steps, so that a hot load can let
+        other versions' batches run in between.
         """
         long, short = "warmup " * self._max_seq_len, "warmup"
-        n = self._max_batch_size
-        for batch in ([long] * n, [short], [long] + [short] * (n - 1)):
-            self.predict_batch(batch)
+        batches = ([long] * batch_size, [short], [long] + [short] * (batch_size - 1))
+        return [partial(self.predict_batch, batch) for batch in batches]
 
     def predict_batch(self, texts: Sequence[str]) -> list[Prediction]:
         """Classify `texts` in one forward pass.
@@ -117,6 +116,5 @@ def load_model(version: str, settings: Settings) -> LoadedModel:
         tokenizer=tokenizer,
         device=device,
         dtype=settings.dtype,
-        max_batch_size=settings.max_batch_size,
         max_seq_len=settings.max_seq_len,
     )

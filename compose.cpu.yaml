@@ -1,0 +1,8 @@
+# docker compose -f compose.yaml -f compose.cpu.yaml up --build
+services:
+  server:
+    build:
+      target: runtime-cpu
+    environment:
+      DEVICE: cpu
+    deploy: !reset null

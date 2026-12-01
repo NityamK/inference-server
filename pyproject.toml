@@ -11,6 +11,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "httptools>=0.9.0",
     "nvidia-ml-py>=13.615.71",
+    "prometheus-client>=0.26.0",
     "pydantic-settings>=2.16.3",
     "structlog>=26.1.0",
     "torch>=2.15.0",
@@ -25,7 +26,9 @@ dev = [
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "pyyaml>=6.0.4",
     "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261122",
 ]
 
 [tool.uv]

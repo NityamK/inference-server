@@ -7,6 +7,7 @@ import pytest
 
 from app.batching.processor import DeadlineExceededError, ProcessorStoppedError
 from app.config import Settings
+from app.metrics.metrics import Metrics
 from app.models.registry import ModelLoadError, ModelRegistry, RegistryError, UnknownVersionError
 from tests.fakes import FakePredictor
 
@@ -34,7 +35,7 @@ class Loader:
             def fail() -> None:
                 raise error
 
-            model.warmup = fail  # type: ignore[method-assign]
+            model.warmup_steps = lambda _: [fail]  # type: ignore[method-assign]
         self.models[version] = model
         return model
 
@@ -48,7 +49,7 @@ def loader() -> Loader:
 async def registry(settings: Settings, loader: Loader) -> AsyncIterator[ModelRegistry]:
     two = settings.model_copy(update={"model_v2_id": "fake/v2"})
     with ThreadPoolExecutor(1) as inference, ThreadPoolExecutor(1) as loading:
-        registry = ModelRegistry(two, loader, inference=inference, loading=loading)
+        registry = ModelRegistry(two, loader, inference=inference, loading=loading, metrics=Metrics())
         await registry.load("v1")
         registry.set_latest("v1")
         yield registry
@@ -246,3 +247,42 @@ async def test_close_stops_every_version(registry: ModelRegistry) -> None:
     for version in ("v1", "v2"):
         with pytest.raises(ProcessorStoppedError):
             await ask(registry, version)
+
+
+async def test_only_the_first_load_warms_up_at_full_size(registry: ModelRegistry, loader: Loader) -> None:
+    await within(registry.load("v2"))
+    assert loader.models["v1"].warmup_batch_sizes == [8]  # MAX_BATCH_SIZE in the settings fixture
+    assert loader.models["v2"].warmup_batch_sizes == [4]
+
+
+async def test_other_versions_are_served_between_warmup_steps(
+    registry: ModelRegistry, loader: Loader
+) -> None:
+    v1 = loader.models["v1"]
+    loop = asyncio.get_running_loop()
+    requests: list[asyncio.Task[str]] = []
+    batches_before_step_2: list[int] = []
+
+    def first_step() -> None:
+        """Occupies the inference thread until a v1 batch is certainly waiting for it."""
+        dispatched = threading.Event()
+
+        def send() -> None:
+            requests.append(asyncio.create_task(ask(registry)))
+            loop.call_later(0.1, dispatched.set)  # longer than the batch window
+
+        loop.call_soon_threadsafe(send)
+        assert dispatched.wait(2)
+
+    def second_step() -> None:
+        batches_before_step_2.append(len(v1.batches))
+
+    def load(version: str, settings: Settings) -> FakePredictor:
+        model = loader(version, settings)
+        model.warmup_steps = lambda _: [first_step, second_step]  # type: ignore[method-assign]
+        return model
+
+    registry._load_model = load
+    await within(registry.load("v2"))
+    assert await within(requests[0]) == "v1"
+    assert batches_before_step_2 == [1]

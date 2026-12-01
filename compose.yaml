@@ -1,0 +1,44 @@
+# docker compose up --build  ->  API :8000, Prometheus :9090, Grafana :3000
+# Needs the NVIDIA container toolkit. Without a GPU: add `-f compose.cpu.yaml`.
+services:
+  server:
+    build:
+      context: .
+      target: runtime-gpu
+      args:
+        MODEL_V1_ID: ${MODEL_V1_ID:-distilbert/distilbert-base-uncased-finetuned-sst-2-english}
+        MODEL_V2_ID: ${MODEL_V2_ID:-siebert/sentiment-roberta-large-english}
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      DEVICE: cuda
+      PRELOAD_VERSIONS: v1
+      DEFAULT_LATEST: v1
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}  # empty means /admin is disabled
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 40s
+
+  prometheus:
+    image: prom/prometheus:v3.9.1
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on: [server]
+
+  grafana:
+    image: grafana/grafana:12.3.1
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      # Local demo only: anyone who can reach the port can view, so it is bound to localhost above.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/inference.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]

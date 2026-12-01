@@ -1,5 +1,5 @@
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from app.models.types import Prediction
 
@@ -26,13 +26,19 @@ class FakePredictor:
         self.gate = gate
         self.started = threading.Event()
         self.warmed_up = False
+        self.warmup_batch_sizes: list[int] = []
         self.closed = False
         self.threads: list[str] = []
         self.batches: list[list[str]] = []
 
-    def warmup(self) -> None:
-        self.threads.append(threading.current_thread().name)
-        self.warmed_up = True
+    def warmup_steps(self, batch_size: int) -> list[Callable[[], object]]:
+        self.warmup_batch_sizes.append(batch_size)
+
+        def step() -> None:
+            self.threads.append(threading.current_thread().name)
+            self.warmed_up = True
+
+        return [step]
 
     def close(self) -> None:
         self.threads.append(threading.current_thread().name)

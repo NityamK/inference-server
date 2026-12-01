@@ -27,6 +27,8 @@ class Settings(BaseSettings):
 
     max_batch_size: int = Field(default=32, gt=0)
     batch_window_ms: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+    # Loading a version while another serves stalls it for one warmup batch, so this one is smaller.
+    hot_load_warmup_batch: int = Field(default=4, gt=0)
     max_explicit_batch: int = Field(default=64, gt=0)
     max_queue_size: int = Field(default=512, gt=0)  # queued texts per version
     request_timeout_ms: float = Field(default=2000.0, gt=0, allow_inf_nan=False)
@@ -35,6 +37,7 @@ class Settings(BaseSettings):
 
     admin_token: SecretStr | None = Field(default=None, min_length=1)  # unset disables /admin
     gpu_probe_timeout_s: float = Field(default=2.0, gt=0)
+    gpu_poll_interval_s: float = Field(default=5.0, gt=0)
     retry_after_s: int = Field(default=1, ge=0)
     # How long /ready reports 503 before the server stops accepting connections on SIGTERM.
     shutdown_delay_s: float = Field(default=0.0, ge=0, allow_inf_nan=False)

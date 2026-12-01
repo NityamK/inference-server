@@ -1,16 +1,14 @@
-import asyncio
 from typing import Annotated
 
-import structlog
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.api.schemas import GpuSummary, HealthResponse, ModelSummary, ReadyResponse, SystemResponse
 from app.errors import AppError
+from app.metrics.gpu import probe_gpu_safely
 from app.models.registry import LATEST
-from app.models.types import GpuInfo
 from app.state import INFERENCE_WORKERS, AppState, get_state
 
-log = structlog.stdlib.get_logger(__name__)
 router = APIRouter()
 State = Annotated[AppState, Depends(get_state)]
 
@@ -34,25 +32,14 @@ async def ready(state: State) -> ReadyResponse:
     return ReadyResponse(status="ready", models_loaded=state.registry.versions)
 
 
-async def _probe_gpu(state: AppState) -> GpuInfo:
-    """Never fails: `/system` matters most when the GPU is misbehaving."""
-    loop = asyncio.get_running_loop()
-    try:
-        return await asyncio.wait_for(
-            loop.run_in_executor(state.diagnostics, state.gpu_probe),
-            timeout=state.settings.gpu_probe_timeout_s,
-        )
-    except TimeoutError:  # a hung probe keeps its thread, so later probes time out too
-        log.warning("gpu_probe_timeout", timeout_s=state.settings.gpu_probe_timeout_s)
-        return GpuInfo()
-    except Exception:
-        log.exception("gpu_probe_failed")
-        return GpuInfo()
+@router.get("/metrics")
+async def metrics(state: State) -> Response:
+    return Response(generate_latest(state.metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
 
 @router.get("/system")
 async def system(state: State) -> SystemResponse:
-    info = await _probe_gpu(state)
+    info = await probe_gpu_safely(state)
     settings = state.settings
     return SystemResponse(
         device_setting=settings.device,

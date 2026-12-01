@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 import structlog
 
+from app.metrics.metrics import Metrics, VersionMetrics
 from app.models.types import Prediction
 
 log = structlog.stdlib.get_logger(__name__)
@@ -67,6 +68,7 @@ class BatchProcessor:
         request_timeout_ms: float,
         drain_timeout_s: float,
         executor: Executor,
+        metrics: VersionMetrics | None = None,
     ) -> None:
         self._version = version
         self._predict_fn = predict_fn
@@ -78,6 +80,8 @@ class BatchProcessor:
         self._executor = executor
         # None means stop. The extra slot is for it: stopping must work when the queue is full.
         self._queue: asyncio.Queue[_Item | None] = asyncio.Queue(max_queue_size + 1)
+        self._metrics = metrics or Metrics().for_version(version)
+        self._metrics.track_queue_depth(self._queue.qsize)
         self._accepting = False
         self._task: asyncio.Task[None] | None = None
 
@@ -118,9 +122,11 @@ class BatchProcessor:
         # No await between these checks and the puts: nothing can land behind the stop marker, and the
         # queue cannot fill up halfway through a request.
         if not self._accepting:
+            self._metrics.rejected("stopped")
             raise ProcessorStoppedError(f"version {self._version} is not accepting requests")
         # Cancelled and expired items still count until the collector reaches and drops them.
         if self._queue.qsize() + len(texts) > self._max_queue_size:
+            self._metrics.rejected("queue_full")
             raise QueueFullError(f"version {self._version} has {self._queue.qsize()} queued items")
         loop = asyncio.get_running_loop()
         deadline = time.monotonic() + self._timeout_s
@@ -130,8 +136,12 @@ class BatchProcessor:
         try:
             async with asyncio.timeout(self._timeout_s):
                 return await asyncio.gather(*(item.future for item in items))
-        except TimeoutError:
+        except (TimeoutError, DeadlineExceededError):
+            self._metrics.rejected("deadline")
             raise DeadlineExceededError(f"no result within {self._timeout_s} s") from None
+        except ProcessorStoppedError:
+            self._metrics.rejected("stopped")
+            raise
         finally:
             # After a failure, timeout or cancellation, withdraw items not yet run. No-op if done.
             for item in items:
@@ -203,6 +213,10 @@ class BatchProcessor:
                     item.future.set_exception(InferenceError("model inference failed"))
             return
 
+        self._metrics.batch_size.observe(len(live))
+        self._metrics.compute.observe(computed.compute_s)
+        for item in live:
+            self._metrics.queue_wait.observe(computed.started_at - item.enqueued_at)
         for item, prediction in zip(live, computed.predictions, strict=True):
             if not item.future.done():  # the caller may have left during compute
                 item.future.set_result(prediction)

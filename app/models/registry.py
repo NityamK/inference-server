@@ -11,6 +11,7 @@ import structlog
 
 from app.batching.processor import BatchProcessor, release_locals
 from app.config import Settings
+from app.metrics.metrics import Metrics
 from app.models.types import ModelLoader, Prediction, Predictor
 
 log = structlog.stdlib.get_logger(__name__)
@@ -80,12 +81,21 @@ class ModelRegistry:
     span many awaits. A version becomes visible, and stops being visible, in a single step.
     """
 
-    def __init__(self, settings: Settings, load_model: ModelLoader, inference: Executor, loading: Executor):
+    def __init__(
+        self,
+        settings: Settings,
+        load_model: ModelLoader,
+        *,
+        inference: Executor,
+        loading: Executor,
+        metrics: Metrics,
+    ) -> None:
         self._settings = settings
         self._load_model = load_model
         self._inference = inference
         # Separate from inference: reading weights takes seconds, and requests would wait behind it.
         self._loading = loading
+        self._metrics = metrics
         self._handles: dict[str, ModelHandle] = {}
         self._retiring: set[ModelHandle] = set()  # unload in progress; close() must stop these too
         self._latest: str | None = None
@@ -156,10 +166,18 @@ class ModelRegistry:
                 request_timeout_ms=settings.request_timeout_ms,
                 drain_timeout_s=settings.drain_timeout_s,
                 executor=self._inference,
+                metrics=self._metrics.for_version(version),
             )
             processor.start()
             handle = ModelHandle(predictor, processor, time.perf_counter() - started)
             self._handles[version] = handle
+        self._metrics.model_loaded(
+            version=version,
+            model_id=predictor.model_id,
+            device=predictor.device,
+            dtype=predictor.dtype,
+            load_time_s=handle.load_time_s,
+        )
         log.info(
             "model_loaded",
             version=version,
@@ -185,6 +203,10 @@ class ModelRegistry:
             await handle.processor.stop()  # a timed-out request may have left its batch running
             await self._close_predictor(handle.predictor)
             self._retiring.discard(handle)
+            model = handle.predictor
+            self._metrics.model_unloaded(
+                version=version, model_id=model.model_id, device=model.device, dtype=model.dtype
+            )
         log.info("model_unloaded", version=version, requests=handle.request_count)
 
     async def close(self) -> None:
@@ -198,8 +220,12 @@ class ModelRegistry:
         predictor: Predictor | None = None
         try:
             predictor = await loop.run_in_executor(self._loading, self._load_model, version, self._settings)
-            # A forward pass, so it belongs on the inference thread with all the others.
-            await loop.run_in_executor(self._inference, predictor.warmup)
+            # Forward passes, so they belong on the inference thread with all the others. While other
+            # versions are serving, small steps as separate jobs let their batches run in between.
+            settings = self._settings
+            batch_size = settings.hot_load_warmup_batch if self._latest else settings.max_batch_size
+            for step in predictor.warmup_steps(batch_size):
+                await loop.run_in_executor(self._inference, step)
         except Exception as exc:
             log.exception("model_load_failed", version=version)
             reason = f"loading {version!r} failed: {type(exc).__name__}: {exc}"

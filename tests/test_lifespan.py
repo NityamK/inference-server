@@ -1,6 +1,7 @@
 import asyncio
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -42,7 +43,7 @@ async def test_load_and_warmup_run_off_the_event_loop(settings: Settings) -> Non
 @pytest.mark.parametrize("fail_at", ["load", "warmup"])
 async def test_startup_failure_propagates_and_stops_the_executor(settings: Settings, fail_at: str) -> None:
     class BadWarmup(FakePredictor):
-        def warmup(self) -> None:
+        def warmup_steps(self, batch_size: int) -> list[Callable[[], object]]:
             raise RuntimeError("bad model")
 
     def load(version: str, _: Settings) -> FakePredictor:

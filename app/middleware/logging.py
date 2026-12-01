@@ -7,11 +7,16 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.errors import REQUEST_ID_HEADER
+from app.metrics.metrics import NO_VERSION, Metrics
 
 log = structlog.stdlib.get_logger(__name__)
 
 # Client-supplied IDs end up in logs and response headers, so accept only a safe alphabet.
 _VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+# Measured here, not in the routes, so that parsing, validation failures and crashes are included.
+_PREDICTION_PATHS = frozenset({"/predict", "/batch-predict"})
 
 
 def _request_id(scope: Scope) -> str:
@@ -26,8 +31,9 @@ class RequestContextMiddleware:
     contextvars and cancellation.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, metrics: Metrics) -> None:
         self.app = app
+        self.metrics = metrics
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -47,6 +53,9 @@ class RequestContextMiddleware:
                 MutableHeaders(scope=message)[REQUEST_ID_HEADER] = request_id
             await send(message)
 
+        measured = scope["path"] in _PREDICTION_PATHS
+        if measured:
+            self.metrics.active.inc()
         with structlog.contextvars.bound_contextvars(request_id=request_id):
             try:
                 await self.app(scope, receive, send_with_id)
@@ -57,10 +66,16 @@ class RequestContextMiddleware:
                 raise
             finally:
                 # status stays None if the request was cancelled before a response started.
+                elapsed_s = time.perf_counter() - started
+                if measured:
+                    version = scope["state"].get("version", NO_VERSION)
+                    self.metrics.active.dec()
+                    self.metrics.requests.labels(version, str(status or "cancelled")).inc()
+                    self.metrics.duration.labels(version).observe(elapsed_s)
                 log.info(
                     "request_completed",
                     method=scope["method"],
                     path=scope["path"],
                     status=status,
-                    latency_ms=round((time.perf_counter() - started) * 1000, 3),
+                    latency_ms=round(elapsed_s * 1000, 3),
                 )
