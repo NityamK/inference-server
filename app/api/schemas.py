@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, FailFast, Field
 
 
 def _not_blank(value: str) -> str:
@@ -28,7 +28,8 @@ class PredictResponse(BaseModel):
 
 
 class BatchPredictRequest(BaseModel):
-    texts: list[Text] = Field(min_length=1)
+    # FailFast: otherwise every bad element adds an error to the 422 body.
+    texts: Annotated[list[Text], Field(min_length=1), FailFast()]
     version: Version = "latest"
 
 

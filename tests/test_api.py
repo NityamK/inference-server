@@ -217,3 +217,9 @@ async def test_cancelled_queued_request_never_reaches_the_model(
     assert (await running).status_code == 200
     assert (await client.post("/predict", json={"text": "next"})).status_code == 200
     assert fake.batches == [["running"], ["next"]]
+
+
+async def test_batch_validation_error_does_not_grow_with_the_input(client: AsyncClient) -> None:
+    response = await client.post("/batch-predict", json={"texts": [1] * 10_000})
+    assert response.status_code == 422
+    assert len(response.content) < 1000  # one error, not one per element
