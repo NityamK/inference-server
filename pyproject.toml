@@ -21,6 +21,11 @@ dependencies = [
 ]
 
 [dependency-groups]
+bench = [
+    "locust>=2.47.0",
+    "matplotlib>=3.11.2",
+    "pandas>=3.1.2",
+]
 dev = [
     "httpx>=0.29.0",
     "mypy>=2.4.1",
@@ -33,6 +38,7 @@ dev = [
 
 [tool.uv]
 package = false
+default-groups = ["dev", "bench"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
