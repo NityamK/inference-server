@@ -18,6 +18,9 @@ async def test_every_caller_gets_its_own_answer(fake: FakePredictor, n: int) -> 
             predict_fn=fake.predict_batch,
             max_batch_size=32,
             batch_window_ms=5,
+            max_queue_size=500,
+            request_timeout_ms=10_000,
+            drain_timeout_s=5,
             executor=executor,
         )
         processor.start()

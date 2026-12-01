@@ -22,10 +22,11 @@ async def health() -> HealthResponse:
 
 @router.get("/ready")
 async def ready(state: State) -> ReadyResponse:
+    retry_after = {"Retry-After": str(state.settings.retry_after_s)}
     if not state.ready:
-        raise AppError(
-            503, "not_ready", "server is not ready", {"Retry-After": str(state.settings.retry_after_s)}
-        )
+        raise AppError(503, "not_ready", "server is not ready", retry_after)
+    if state.draining:
+        raise AppError(503, "draining", "server is shutting down", retry_after)
     return ReadyResponse(status="ready", models_loaded=list(state.models))
 
 
@@ -71,4 +72,6 @@ async def system(state: State) -> SystemResponse:
         max_batch_size=settings.max_batch_size,
         batch_window_ms=settings.batch_window_ms,
         max_seq_len=settings.max_seq_len,
+        max_queue_size=settings.max_queue_size,
+        request_timeout_ms=settings.request_timeout_ms,
     )

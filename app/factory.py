@@ -13,6 +13,7 @@ from app.config import Settings
 from app.errors import install_error_handlers
 from app.middleware.logging import RequestContextMiddleware
 from app.models.types import GpuProbe, ModelLoader
+from app.shutdown import drain_on_sigterm
 from app.state import INFERENCE_WORKERS, AppState, ServedModel
 
 log = structlog.stdlib.get_logger(__name__)
@@ -31,14 +32,15 @@ def create_app(settings: Settings, load_model: ModelLoader, gpu_probe: GpuProbe)
             await _load_models(state, load_model)
             state.ready = True
             log.info("server_ready", versions=list(state.models), latest=settings.default_latest)
-            yield
+            with drain_on_sigterm(state):
+                yield
         finally:
             state.ready = False
             diagnostics.shutdown(wait=False, cancel_futures=True)
             # Before the executor: queued batches still need it.
             await asyncio.gather(*(served.processor.stop() for served in state.models.values()))
-            # shutdown(wait=True) blocks, so it must not run on the event loop.
-            await asyncio.to_thread(executor.shutdown, wait=True)
+            # Idle by now unless a drain timed out, and then waiting for the stuck thread has no bound.
+            executor.shutdown(wait=False, cancel_futures=True)
             log.info("server_stopped")
 
     app = FastAPI(title="ML Inference Server", lifespan=lifespan)
@@ -62,6 +64,9 @@ async def _load_models(state: AppState, load_model: ModelLoader) -> None:
             predict_fn=model.predict_batch,
             max_batch_size=state.settings.max_batch_size,
             batch_window_ms=state.settings.batch_window_ms,
+            max_queue_size=state.settings.max_queue_size,
+            request_timeout_ms=state.settings.request_timeout_ms,
+            drain_timeout_s=state.settings.drain_timeout_s,
             executor=state.executor,
         )
         processor.start()

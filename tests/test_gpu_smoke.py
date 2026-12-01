@@ -91,6 +91,9 @@ async def test_batched_requests_get_their_own_labels(model: "LoadedModel") -> No
             predict_fn=model.predict_batch,
             max_batch_size=8,
             batch_window_ms=5,
+            max_queue_size=500,
+            request_timeout_ms=10_000,
+            drain_timeout_s=5,
             executor=executor,
         )
         processor.start()

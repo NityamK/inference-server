@@ -1,6 +1,7 @@
 import asyncio
 import gc
 import threading
+import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +10,14 @@ from typing import Any
 import pytest
 from structlog.testing import capture_logs
 
-from app.batching.processor import BatchProcessor, InferenceError, ProcessorStoppedError
+from app.batching.processor import (
+    BatchProcessor,
+    DeadlineExceededError,
+    InferenceError,
+    ProcessorStoppedError,
+    QueueFullError,
+    _Item,
+)
 from app.models.types import Prediction
 from tests.fakes import FakePredictor
 
@@ -33,6 +41,9 @@ async def make(executor: ThreadPoolExecutor, fake: FakePredictor) -> AsyncIterat
             "predict_fn": fake.predict_batch,
             "max_batch_size": 4,
             "batch_window_ms": 5.0,
+            "max_queue_size": 100,
+            "request_timeout_ms": 10_000.0,
+            "drain_timeout_s": 5.0,
             "executor": executor,
         }
         processor = BatchProcessor(**(options | overrides))
@@ -297,6 +308,9 @@ async def test_submit_before_start_is_rejected(executor: ThreadPoolExecutor, fak
         predict_fn=fake.predict_batch,
         max_batch_size=4,
         batch_window_ms=5,
+        max_queue_size=100,
+        request_timeout_ms=1000,
+        drain_timeout_s=1,
         executor=executor,
     )
     with pytest.raises(ProcessorStoppedError):
@@ -351,3 +365,98 @@ async def test_batch_log_lists_members_and_timings_but_no_text(make: Make) -> No
     assert entry["max_queue_wait_ms"] >= 0
     assert entry["compute_ms"] >= 0
     assert "private" not in str(logs)
+
+
+async def test_full_queue_rejects_without_enqueueing(make: Make, fake: FakePredictor) -> None:
+    processor = make(max_queue_size=3)
+    held = await hold_worker(processor, fake)
+    queued = [submit(processor, t) for t in "abc"]
+    await asyncio.sleep(0)
+    with pytest.raises(QueueFullError):
+        await within(processor.submit("d", "id"))
+    assert fake.gate is not None
+    fake.gate.set()
+    await within(asyncio.gather(held, *queued))
+    assert (await within(processor.submit("e", "id"))).label == "e"  # room again
+    assert ["d"] not in fake.batches
+
+
+async def test_request_is_admitted_or_rejected_whole(make: Make, fake: FakePredictor) -> None:
+    processor = make(max_queue_size=3)
+    held = await hold_worker(processor, fake)
+    queued = submit(processor, "a")
+    await asyncio.sleep(0)
+    with pytest.raises(QueueFullError):
+        await within(processor.submit_many(["x", "y", "z"], "id"))  # two would fit, three do not
+    fits = asyncio.create_task(processor.submit_many(["b", "c"], "id"))
+    await asyncio.sleep(0)
+    assert fake.gate is not None
+    fake.gate.set()
+    await within(asyncio.gather(held, queued, fits))
+    assert fake.batches == [["held"], ["a", "b", "c"]]
+
+
+async def test_stop_works_when_the_queue_is_full(make: Make, fake: FakePredictor) -> None:
+    processor = make(max_queue_size=2)
+    held = await hold_worker(processor, fake)
+    queued = [submit(processor, t) for t in "ab"]
+    await asyncio.sleep(0)
+    stopping = asyncio.create_task(processor.stop())
+    await asyncio.sleep(0)
+    assert fake.gate is not None
+    fake.gate.set()
+    await within(stopping)
+    assert [p.label for p in await within(asyncio.gather(held, *queued))] == ["held", "a", "b"]
+
+
+async def test_expired_request_never_reaches_the_model(make: Make, fake: FakePredictor) -> None:
+    processor = make(request_timeout_ms=50)
+    held = await hold_worker(processor, fake)
+    with pytest.raises(DeadlineExceededError):
+        await within(processor.submit("expired", "id"))
+    with pytest.raises(DeadlineExceededError):
+        await within(held)  # also late, but already on the worker
+    assert fake.gate is not None
+    fake.gate.set()
+    assert (await within(processor.submit("next", "id"))).label == "next"
+    assert fake.batches == [["held"], ["next"]]
+
+
+async def test_collector_drops_an_expired_item_before_its_timer_fires(
+    make: Make, fake: FakePredictor
+) -> None:
+    processor = make()
+    expired = _Item("old", "id", asyncio.get_running_loop().create_future(), deadline=time.monotonic())
+    processor._queue.put_nowait(expired)
+    with pytest.raises(DeadlineExceededError):
+        await within(expired.future)
+    assert (await within(processor.submit("next", "id"))).label == "next"
+    assert fake.batches == [["next"]]
+
+
+async def test_explicit_batch_times_out_whole_and_withdraws_unstarted_items(
+    make: Make, fake: FakePredictor
+) -> None:
+    processor = make(request_timeout_ms=100, max_batch_size=2)
+    fake.gate = threading.Event()
+    with pytest.raises(DeadlineExceededError):
+        await within(processor.submit_many(["a", "b", "c", "d"], "id"))
+    fake.gate.set()
+    await within(processor.stop())
+    assert fake.batches == [["a", "b"]]
+
+
+@pytest.mark.parametrize("drain", [True, False])
+async def test_stop_fails_what_it_cannot_finish(make: Make, fake: FakePredictor, drain: bool) -> None:
+    processor = make(drain_timeout_s=0.1 if drain else 60)
+    held = await hold_worker(processor, fake)
+    queued = [submit(processor, t) for t in "ab"]
+    await asyncio.sleep(0)
+    started = time.monotonic()
+    await within(processor.stop(drain=drain))
+    assert (time.monotonic() - started >= 0.1) is drain
+    results = await within(asyncio.gather(held, *queued, return_exceptions=True))
+    assert [type(r) for r in results] == [ProcessorStoppedError] * 3
+    assert fake.gate is not None
+    fake.gate.set()
+    assert fake.batches == [["held"]]

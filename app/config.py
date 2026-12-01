@@ -28,11 +28,16 @@ class Settings(BaseSettings):
     max_batch_size: int = Field(default=32, gt=0)
     batch_window_ms: float = Field(default=5.0, ge=0, allow_inf_nan=False)
     max_explicit_batch: int = Field(default=64, gt=0)
+    max_queue_size: int = Field(default=512, gt=0)  # queued texts per version
+    request_timeout_ms: float = Field(default=2000.0, gt=0, allow_inf_nan=False)
     max_text_chars: int = Field(default=5000, gt=0)
     max_seq_len: int = Field(default=512, gt=0)
 
     gpu_probe_timeout_s: float = Field(default=2.0, gt=0)
     retry_after_s: int = Field(default=1, ge=0)
+    # How long /ready reports 503 before the server stops accepting connections on SIGTERM.
+    shutdown_delay_s: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    drain_timeout_s: float = Field(default=10.0, ge=0, allow_inf_nan=False)
     log_level: LogLevel = "INFO"
 
     @field_validator("preload_versions", mode="before")
@@ -51,6 +56,8 @@ class Settings(BaseSettings):
             raise ValueError(f"no model ID configured for preloaded version(s): {', '.join(missing)}")
         if self.default_latest not in self.preload_versions:
             raise ValueError(f"DEFAULT_LATEST={self.default_latest!r} is not in PRELOAD_VERSIONS")
+        if self.max_explicit_batch > self.max_queue_size:
+            raise ValueError("MAX_EXPLICIT_BATCH must not exceed MAX_QUEUE_SIZE, or large requests never fit")
         if self.device == "cpu" and self.dtype == "fp16":
             raise ValueError("DTYPE=fp16 requires a GPU; use fp32 with DEVICE=cpu")
         return self

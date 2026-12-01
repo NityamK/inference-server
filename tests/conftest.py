@@ -24,6 +24,9 @@ def settings() -> Settings:
         max_explicit_batch=20,
         max_text_chars=50,
         gpu_probe_timeout_s=0.2,
+        max_queue_size=1000,
+        request_timeout_ms=10_000,
+        drain_timeout_s=5,
         retry_after_s=3,
     )
 

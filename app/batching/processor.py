@@ -20,6 +20,14 @@ class InferenceError(Exception):
     """The model failed on the batch containing this request. The cause is in the batch log line."""
 
 
+class QueueFullError(Exception):
+    """Accepting this request would exceed the queue bound. Raised before anything is enqueued."""
+
+
+class DeadlineExceededError(Exception):
+    """The request's time limit passed before its results were ready."""
+
+
 class ProcessorStoppedError(Exception):
     """The processor is not accepting work, or stopped before finishing this request."""
 
@@ -29,6 +37,7 @@ class _Item:
     text: str
     request_id: str  # carried explicitly: run_in_executor does not copy contextvars
     future: asyncio.Future[Prediction]
+    deadline: float  # time.monotonic()
     enqueued_at: float = field(default_factory=time.monotonic)
 
 
@@ -42,8 +51,9 @@ class _Computed:
 class BatchProcessor:
     """Batches for one model version. Use only from the event loop; `predict_fn` runs on `executor`.
 
-    Invariant: every Future created here is resolved exactly once. A result or exception comes from
-    `_dispatch`, a cancellation from the caller, and `_collect` fails whatever is left when it exits.
+    Invariant: every Future created here is resolved exactly once: by `_dispatch` with a result or exception,
+    by `_is_live` with a deadline error, by its caller with a cancellation (which is how a timed-out wait
+    ends), or by `_collect`, which fails whatever is left when it exits.
     """
 
     def __init__(
@@ -53,14 +63,21 @@ class BatchProcessor:
         predict_fn: PredictFn,
         max_batch_size: int,
         batch_window_ms: float,
+        max_queue_size: int,
+        request_timeout_ms: float,
+        drain_timeout_s: float,
         executor: Executor,
     ) -> None:
         self._version = version
         self._predict_fn = predict_fn
         self._max_batch_size = max_batch_size
         self._window_s = batch_window_ms / 1000
+        self._max_queue_size = max_queue_size
+        self._timeout_s = request_timeout_ms / 1000
+        self._drain_timeout_s = drain_timeout_s
         self._executor = executor
-        self._queue: asyncio.Queue[_Item | None] = asyncio.Queue()  # None means stop; bounded in Phase 3
+        # None means stop. The extra slot is for it: stopping must work when the queue is full.
+        self._queue: asyncio.Queue[_Item | None] = asyncio.Queue(max_queue_size + 1)
         self._accepting = False
         self._task: asyncio.Task[None] | None = None
 
@@ -70,32 +87,53 @@ class BatchProcessor:
         self._accepting = True
         self._task = asyncio.create_task(self._collect(), name=f"batch-collector-{self._version}")
 
-    async def stop(self) -> None:
-        """Reject new work, finish queued work, then return. Safe to call more than once."""
+    @property
+    def accepting(self) -> bool:
+        return self._accepting
+
+    async def stop(self, *, drain: bool = True) -> None:
+        """Reject new work, finish queued work, then return. Safe to call more than once.
+
+        Work still unfinished after the drain timeout, or at once when `drain` is false, fails with
+        `ProcessorStoppedError`. A forward pass that is already running cannot be interrupted: its result
+        is discarded, and the executor thread stays busy until it returns.
+        """
         if self._accepting:
             self._accepting = False
             self._queue.put_nowait(None)  # FIFO: everything already accepted is ahead of it
         if self._task is not None:
             # wait() rather than await: cancelling stop() must not cancel the collector.
-            await asyncio.wait({self._task})
+            _, pending = await asyncio.wait({self._task}, timeout=self._drain_timeout_s if drain else 0)
+            if pending:
+                log.warning("batch_drain_aborted", version=self._version, queued=self._queue.qsize())
+                self._task.cancel()  # its `finally` fails whatever is left
+                await asyncio.wait({self._task})
 
     async def submit(self, text: str, request_id: str) -> Prediction:
         [prediction] = await self.submit_many([text], request_id)
         return prediction
 
     async def submit_many(self, texts: Sequence[str], request_id: str) -> list[Prediction]:
-        """Results in the order of `texts`. Fails as a whole if any item fails."""
-        # No await between this check and the puts, so nothing can land behind the stop marker.
+        """Results in the order of `texts`. Admitted or rejected as a whole; fails as a whole."""
+        # No await between these checks and the puts: nothing can land behind the stop marker, and the
+        # queue cannot fill up halfway through a request.
         if not self._accepting:
             raise ProcessorStoppedError(f"version {self._version} is not accepting requests")
+        # Cancelled and expired items still count until the collector reaches and drops them.
+        if self._queue.qsize() + len(texts) > self._max_queue_size:
+            raise QueueFullError(f"version {self._version} has {self._queue.qsize()} queued items")
         loop = asyncio.get_running_loop()
-        items = [_Item(text, request_id, loop.create_future()) for text in texts]
+        deadline = time.monotonic() + self._timeout_s
+        items = [_Item(text, request_id, loop.create_future(), deadline) for text in texts]
         for item in items:
             self._queue.put_nowait(item)
         try:
-            return await asyncio.gather(*(item.future for item in items))
+            async with asyncio.timeout(self._timeout_s):
+                return await asyncio.gather(*(item.future for item in items))
+        except TimeoutError:
+            raise DeadlineExceededError(f"no result within {self._timeout_s} s") from None
         finally:
-            # After a failure or cancellation, withdraw items that have not run. No-op on done Futures.
+            # After a failure, timeout or cancellation, withdraw items not yet run. No-op if done.
             for item in items:
                 item.future.cancel()
 
@@ -144,12 +182,12 @@ class BatchProcessor:
                         return False
             if item is None:
                 return True
-            if not item.future.done():
+            if _is_live(item):
                 batch.append(item)
         return False
 
     async def _dispatch(self, batch: Sequence[_Item]) -> None:
-        live = [item for item in batch if not item.future.done()]  # callers may have left during the window
+        live = [item for item in batch if _is_live(item)]  # callers may have left during the window
         if not live:
             return
         request_ids = list(dict.fromkeys(item.request_id for item in live))
@@ -188,6 +226,17 @@ class BatchProcessor:
             _release_locals(exc)
             raise
         return _Computed(predictions, started_at, time.monotonic() - started_at)
+
+
+def _is_live(item: _Item) -> bool:
+    """False if nobody wants the result any more. The deadline is checked here as well as by the waiter's
+    timer, because on a busy loop the collector can run before a timer that is already due."""
+    if item.future.done():
+        return False
+    if time.monotonic() >= item.deadline:
+        item.future.set_exception(DeadlineExceededError("deadline passed while queued"))
+        return False
+    return True
 
 
 def _release_locals(exc: BaseException) -> None:

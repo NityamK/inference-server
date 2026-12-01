@@ -9,12 +9,14 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",
+    "httptools>=0.9.0",
     "nvidia-ml-py>=13.615.71",
     "pydantic-settings>=2.16.3",
     "structlog>=26.1.0",
     "torch>=2.15.0",
     "transformers>=5.24.1",
     "uvicorn>=0.55.0",
+    "uvloop>=0.23.0",
 ]
 
 [dependency-groups]

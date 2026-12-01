@@ -28,7 +28,9 @@ class AppState:
     diagnostics: ThreadPoolExecutor
     gpu_probe: GpuProbe
     models: dict[str, ServedModel] = field(default_factory=dict)  # filled at startup, then read-only
-    ready: bool = False
+    ready: bool = False  # models are loaded and the server can answer predictions
+    # Shutting down: /ready reports it so that load balancers leave, but predictions are still served.
+    draining: bool = False
 
     def resolve(self, version: str) -> ServedModel | None:
         return self.models.get(self.settings.default_latest if version == "latest" else version)

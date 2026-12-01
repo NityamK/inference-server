@@ -11,7 +11,12 @@ from app.api.schemas import (
     PredictRequest,
     PredictResponse,
 )
-from app.batching.processor import InferenceError, ProcessorStoppedError
+from app.batching.processor import (
+    DeadlineExceededError,
+    InferenceError,
+    ProcessorStoppedError,
+    QueueFullError,
+)
 from app.errors import AppError
 from app.models.types import Prediction
 from app.state import AppState, get_state
@@ -68,6 +73,10 @@ async def _run(
         predictions = await served.processor.submit_many(texts, request_id)
     except InferenceError as exc:  # logged with its cause by the processor, once per batch
         raise AppError(500, "model_error", "model inference failed") from exc
+    except QueueFullError as exc:
+        raise AppError(503, "overloaded", "server is overloaded", retry_after) from exc
+    except DeadlineExceededError as exc:
+        raise AppError(504, "deadline_exceeded", "request took too long", None) from exc
     except ProcessorStoppedError as exc:
         raise AppError(503, "draining", "server is shutting down", retry_after) from exc
     return predictions, served.predictor.version

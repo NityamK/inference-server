@@ -53,3 +53,30 @@ Fixed from Phase 1: tensors held by tracebacks; request IDs lost across the exec
 - A large `/batch-predict` is FIFO with single requests and delays those behind it.
 - Batches mix lengths, so one long text pads the rest (length bucketing is a stretch goal).
 - If the collector crashes, requests get 503 but `/ready` stays 200.
+
+## Phase 3: backpressure, deadlines, drain
+
+| Decision | Rejected | Why |
+|---|---|---|
+| Reject at admission with 503 when the queue is full | Let it grow | By Little's law wait = depth / throughput, so an unbounded queue turns overload into unbounded latency |
+| 503, not 429 | 429 | The server is out of capacity; no individual client broke a rate limit |
+| A request is admitted whole or not at all, with no `await` in between | Enqueue until full | A half-admitted batch would spend GPU time on an answer that can only be an error |
+| Queue size N+1, last slot for the stop marker | N | `put_nowait(None)` would raise on a full queue, so shutdown would fail exactly under overload |
+| Deadline checked by the waiter's timer and again before dispatch | Timer only | On a busy loop the collector can run before a timer that is already due |
+| Deadline counts from enqueue and covers compute | Queue wait only | The client cares about total time, and it bounds how long a request can be in flight |
+| Drain timeout cancels the collector, whose `finally` fails what is left | Walk the queue from `stop()` | One owner for the queue and the open batch |
+| Chain to uvicorn's SIGTERM handler | Flip readiness in lifespan shutdown | uvicorn closes listeners first, so no probe could see the flip |
+| `/ready` fails while draining but `/predict` still works | Reject immediately | Load balancers keep routing until they notice; rejecting then would be dropped requests |
+| `executor.shutdown(wait=False)` | `wait=True` in a thread | Idle unless a drain timed out, and then the wait has no bound |
+| uvloop + httptools | asyncio + h11 | Event loop CPU is the ceiling once batching makes compute cheap |
+
+Fixed from earlier phases: unbounded queue, no deadlines, unbounded drain, `/ready` never showing draining.
+
+### Known limitations
+- Cancelled and expired items hold queue slots until the collector reaches them.
+- Deadlines are not rechecked after a batch is handed to the executor. With several versions on one executor, a
+  batch can wait there for at most one batch of each other version.
+- A running forward pass cannot be interrupted. Its requests fail on time, but the thread keeps the process alive
+  until it returns; Kubernetes' SIGKILL is the backstop.
+- Disconnected clients still use a batch slot until their deadline.
+- SIGTERM during model load still waits for the load.

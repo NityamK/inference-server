@@ -30,6 +30,7 @@ def test_preload_versions_parses_csv(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"preload_versions": ","}, "at least one version"),
         ({"default_latest": "v2"}, "not in PRELOAD_VERSIONS"),
         ({"device": "cpu", "dtype": "fp16"}, "requires a GPU"),
+        ({"max_explicit_batch": 64, "max_queue_size": 63}, "must not exceed MAX_QUEUE_SIZE"),
         ({"max_batch_size": 0}, "greater than 0"),
     ],
 )

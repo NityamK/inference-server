@@ -83,3 +83,5 @@ class SystemResponse(BaseModel):
     max_batch_size: int
     batch_window_ms: float
     max_seq_len: int
+    max_queue_size: int
+    request_timeout_ms: float

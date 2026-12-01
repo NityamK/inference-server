@@ -223,3 +223,40 @@ async def test_batch_validation_error_does_not_grow_with_the_input(client: Async
     response = await client.post("/batch-predict", json={"texts": [1] * 10_000})
     assert response.status_code == 422
     assert len(response.content) < 1000  # one error, not one per element
+
+
+async def test_full_queue_is_503_with_retry_after(
+    client: AsyncClient, app: FastAPI, fake: FakePredictor
+) -> None:
+    fake.gate = threading.Event()
+    running = asyncio.create_task(client.post("/predict", json={"text": "running"}))
+    try:
+        assert await asyncio.to_thread(fake.started.wait, 5)
+        app.state.inference.models["v1"].processor._max_queue_size = 10
+        response = await client.post("/batch-predict", json={"texts": ["x"] * 11})
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "3"
+        assert response.json()["error"]["code"] == "overloaded"
+    finally:
+        fake.gate.set()
+    assert (await running).status_code == 200
+
+
+async def test_deadline_is_504(client: AsyncClient, app: FastAPI, fake: FakePredictor) -> None:
+    app.state.inference.models["v1"].processor._timeout_s = 0.05
+    fake.gate = threading.Event()
+    try:
+        response = await asyncio.wait_for(client.post("/predict", json={"text": "slow"}), timeout=2)
+        assert response.status_code == 504
+        assert response.json()["error"]["code"] == "deadline_exceeded"
+    finally:
+        fake.gate.set()
+
+
+async def test_draining_is_visible_on_ready_but_still_serves(client: AsyncClient, app: FastAPI) -> None:
+    app.state.inference.draining = True
+    response = await client.get("/ready")
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "draining"
+    assert (await client.get("/health")).status_code == 200
+    assert (await client.post("/predict", json={"text": "hi"})).status_code == 200
