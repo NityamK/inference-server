@@ -165,3 +165,10 @@ Fixed from Phase 2: `/ready` staying 200 after a collector crash.
   CPU dependency set and offline start were checked outside Docker.
 - CPU is a poor scaling signal here (see `k8s/hpa.yaml`); queue depth is the right one.
 - Admin actions reach one pod behind the Service, so a hot swap across replicas needs a rollout instead.
+
+## Phase 8: CI
+
+| Decision | Rejected | Why |
+|---|---|---|
+| CI starts the image offline and sends a prediction | Build only | A missing weight file builds fine and fails at start |
+| No GPU job | Self-hosted runner | Cost; `make gpu-test` covers it locally |
