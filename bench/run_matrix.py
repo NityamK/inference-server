@@ -3,7 +3,7 @@
     uv run python -m bench.run_matrix E1 E2 E3 E4      # needs a clean git tree and a free port 8000
     uv run python -m bench.run_matrix smoke            # seconds, dirty tree allowed, not a result
 
-Writes results/<date>-<exp>-<config>/ with Locust CSVs, config.json, system.json, metrics.prom, server.log.
+Writes results/<date>-<exp>-<config>/ with Locust CSVs, config.json, system.json, metrics_*.prom, gpu.csv.
 E4 takes its saturation throughput from this machine's latest E1 "on" run.
 """
 
@@ -17,8 +17,11 @@ import subprocess
 import sys
 import time
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +147,19 @@ def locust(run: Run, seconds: int, csv_prefix: Path | None, log: Path) -> None:
         )
 
 
+def on_battery() -> bool:
+    """A laptop on battery caps GPU and CPU power, and the cap moves with the charge."""
+    supplies = Path("/sys/class/power_supply")
+    return any(p.read_text().strip() == "Discharging" for p in supplies.glob("*/status"))
+
+
+def longest_pause_s(history: Path) -> int:
+    """Locust writes a history row every second, so a gap means the machine slept or the client stalled."""
+    with history.open() as f:
+        times = sorted({int(row["Timestamp"]) for row in csv.DictReader(f)})
+    return max((b - a for a, b in pairwise(times)), default=0)
+
+
 def server_cpu_s(pid: int) -> float:
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
@@ -151,6 +167,21 @@ def server_cpu_s(pid: int) -> float:
 
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+
+@contextmanager
+def gpu_samples(path: Path) -> Iterator[None]:
+    """Clocks and throttle reasons during the run, so a capped run can be recognized afterwards."""
+    fields = "timestamp,clocks.sm,power.draw,temperature.gpu,utilization.gpu,clocks_throttle_reasons.active"
+    with path.open("wb") as f:
+        sampler = subprocess.Popen(
+            ["nvidia-smi", f"--query-gpu={fields}", "--format=csv", "-l", "5"], stdout=f
+        )
+        try:
+            yield
+        finally:
+            sampler.terminate()
+            sampler.wait()
 
 
 def execute(run: Run) -> Path:
@@ -170,7 +201,8 @@ def execute(run: Run) -> Path:
         locust(run, run.warmup_s, None, locust_log)
         before = get("/metrics")
         cpu, started = server_cpu_s(server.pid), time.monotonic()
-        locust(run, run.seconds, out / "locust", locust_log)
+        with gpu_samples(out / "gpu.csv"):
+            locust(run, run.seconds, out / "locust", locust_log)
         cpu_cores = (server_cpu_s(server.pid) - cpu) / (time.monotonic() - started)
         (out / "metrics_before.prom").write_bytes(before)
         (out / "metrics_after.prom").write_bytes(get("/metrics"))
@@ -201,6 +233,10 @@ def execute(run: Run) -> Path:
             "platform": platform.platform(),
         },
     }
+    # config.json is what marks a directory as a result, so an invalid run never gets one.
+    pause = longest_pause_s(out / "locust_stats_history.csv")
+    if pause > 5:
+        raise SystemExit(f"{out}: invalid, the machine or client paused for {pause} s; delete it and rerun")
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     return out
 
@@ -220,6 +256,8 @@ def main() -> None:
     selected = parser.parse_args().experiments
     if selected != ["smoke"] and git("status", "--porcelain", "--", ".", ":!results"):
         raise SystemExit("commit first: results must map to a commit")
+    if selected != ["smoke"] and on_battery():
+        raise SystemExit("on battery power: plug in first, or the runs measure the power cap")
     try:
         get("/health")
     except OSError:

@@ -61,5 +61,5 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["pynvml.*", "transformers.*"]
+module = ["pynvml.*", "transformers.*", "pandas.*", "matplotlib.*", "locust.*"]
 ignore_missing_imports = true

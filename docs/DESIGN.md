@@ -127,3 +127,20 @@ Fixed from Phase 2: `/ready` staying 200 after a collector crash.
 ### Known limitations
 - Compute and batch size are recorded for successful batches only.
 - The server keeps one Prometheus target in Compose; the pod-count panel is meaningful on Kubernetes.
+
+## Phase 6: benchmarks
+
+| Decision | Rejected | Why |
+|---|---|---|
+| One server process per configuration, settings passed explicitly | Reuse one server, rely on defaults | A result must not depend on a local `.env` or on the previous run |
+| E1 and E3 closed loop; E2 and E4 open loop | One style | Closed loop measures capacity. In it the window also changes the load (E2), and overload cannot happen (E4) |
+| Failures get their own stats row | One row | A 503 takes milliseconds, so mixing it in would make an overloaded server look fast |
+| E1-E3 lift the queue bound and deadline | Production limits | Overload protection would truncate the tail being compared |
+| Log level WARNING | INFO | Per-request JSON logging would be part of every measurement |
+| Refuse to run on battery, sample GPU clocks and throttle reasons, reject runs with a pause | Trust the run | The first attempt ran on battery: the GPU was power capped and the VM slept mid-run. Nothing in the CSV summary said so |
+| `config.json` is written last and marks a valid result | Validate later | An aborted run cannot reach the README |
+| README tables generated | Copied by hand | No number without a CSV |
+
+### Known limitations
+- The load generator shares the machine, and each configuration runs once.
+- E4 includes the ramp-up.
